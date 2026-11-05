@@ -21,7 +21,9 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26.10'
+          # gosec v2.21.4 depends on x/tools v0.25.0, which is not
+          # compatible with the Go 1.25+ token.FileSet layout.
+          go-version: '1.24.13'
 
       - name: Go Format Check
         run: |
