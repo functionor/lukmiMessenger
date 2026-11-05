@@ -35,9 +35,11 @@ Messaging Service
 ## 2. Security & Authentication Contract
 
 ### API Gateway Trust Contract
-In production, requests forwarded by the API Gateway must supply:
-- `X-User-ID`: The authenticated user ID.
-- `X-Gateway-Secret`: Header matching `GATEWAY_SECRET` configured on the service.
+In production, requests forwarded by the API Gateway must supply an
+`X-Gateway-Assertion` JWT signed with `GATEWAY_SECRET`. The assertion must
+contain a short-lived `sub`, `iss` equal to `GATEWAY_ISSUER`, and `aud` equal
+to `JWT_AUDIENCE`. Client-supplied `X-User-ID` and `X-Gateway-Secret` headers
+are rejected and are never used as identity proof.
 
 Direct client connections supplying a JWT bearer token are authenticated using HMAC (`HS256` pinned) with required claim checks (`sub` / `user_id`, `exp`, `iss` matching `JWT_ISSUER`, `aud` matching `JWT_AUDIENCE`).
 
@@ -83,6 +85,7 @@ When messages, read receipts, or soft-deletions are written, an `outbox_events` 
 | `JWT_SECRET` | Secret key for JWT verification | Required (min 32 chars) |
 | `JWT_ISSUER` | Expected JWT issuer claim | Default: `lukmi-auth` |
 | `JWT_AUDIENCE` | Expected JWT audience claim | Default: `lukmi-messaging` |
+| `GATEWAY_ISSUER` | Expected issuer for signed gateway assertions | Default: `lukmi-gateway` |
 | `GATEWAY_SECRET` | Secret key for API Gateway assertion | Required (min 16 chars) |
 | `ALLOWED_ORIGINS` | Comma-separated allowed WebSocket origins | Required in production |
 

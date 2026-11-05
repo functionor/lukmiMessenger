@@ -81,12 +81,13 @@ func (op *OutboxProcessor) processBatch(ctx context.Context) {
 			return
 		}
 
-		pubErr := op.publisher.Publish(ctx, *event)
+		pubErr := op.publishWithRetry(ctx, *event)
 		if pubErr == nil {
 			if markErr := op.repo.MarkOutboxEventPublished(ctx, event.ID, claimToken); markErr != nil {
 				if op.logger != nil {
 					op.logger.Error("outbox processor failed to mark event published", "event_id", event.ID, "claim_token", claimToken, "error", markErr)
 				}
+
 			} else if op.logger != nil {
 				op.logger.Debug("outbox event published successfully", "event_id", event.ID, "event_type", event.Type)
 			}
@@ -96,11 +97,35 @@ func (op *OutboxProcessor) processBatch(ctx context.Context) {
 					op.logger.Error("outbox processor failed to record event failure", "event_id", event.ID, "error", recErr)
 				}
 			}
+
 			if op.logger != nil {
 				op.logger.Error("outbox event publish failed", "event_id", event.ID, "error", pubErr)
 			}
 		}
 	}
+}
+
+func (op *OutboxProcessor) publishWithRetry(ctx context.Context, event model.Event) error {
+	const maxAttempts = 5
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := op.publisher.Publish(ctx, event); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		if attempt == maxAttempts {
+			break
+		}
+		delay := time.Duration(1<<(attempt-1))*100*time.Millisecond + time.Duration(time.Now().UnixNano()%100)*time.Millisecond
+		if !sleepWithContext(ctx, delay) {
+			return ctx.Err()
+		}
+	}
+	return lastErr
 }
 
 func (op *OutboxProcessor) flushPending(ctx context.Context) {
@@ -114,8 +139,14 @@ func (op *OutboxProcessor) flushPending(ctx context.Context) {
 	}
 
 	for _, event := range events {
-		if op.publisher.Publish(flushCtx, *event) == nil {
-			_ = op.repo.MarkOutboxEventPublished(flushCtx, event.ID, claimToken)
+		if err := op.publishWithRetry(flushCtx, *event); err != nil {
+			if op.logger != nil {
+				op.logger.Error("outbox shutdown flush publish failed", "event_id", event.ID, "error", err)
+			}
+			continue
+		}
+		if err := op.repo.MarkOutboxEventPublished(flushCtx, event.ID, claimToken); err != nil && op.logger != nil {
+			op.logger.Error("outbox shutdown flush status update failed", "event_id", event.ID, "error", err)
 		}
 	}
 }

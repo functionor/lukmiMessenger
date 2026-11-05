@@ -60,6 +60,27 @@ func TestHubProductionRejectsWildcardOrigin(t *testing.T) {
 	if hub.checkOrigin(req) {
 		t.Fatal("expected wildcard origin * to be rejected in production mode")
 	}
+
+}
+
+func TestHubOriginNormalizesDefaultPorts(t *testing.T) {
+	cfg := &config.Config{Env: "production", AllowedOrigins: []string{"https://app.lukmi.com"}}
+	hub := NewHub(cfg, cache.NewMemoryCache(), nil)
+	defer hub.Close()
+	for _, origin := range []string{"https://app.lukmi.com", "https://app.lukmi.com:443"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/ws", nil)
+		req.Header.Set("Origin", origin)
+		if !hub.checkOrigin(req) {
+			t.Fatalf("expected %s to be allowed", origin)
+		}
+	}
+	for _, origin := range []string{"https://app.lukmi.com:444", "ftp://app.lukmi.com", "https://app.lukmi.com/path"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/ws", nil)
+		req.Header.Set("Origin", origin)
+		if hub.checkOrigin(req) {
+			t.Fatalf("expected %s to be rejected", origin)
+		}
+	}
 }
 
 func TestHubUnauthenticatedServeHTTP(t *testing.T) {

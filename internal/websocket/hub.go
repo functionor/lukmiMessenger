@@ -3,9 +3,11 @@ package websocket
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -87,8 +89,8 @@ func (h *Hub) checkOrigin(r *http.Request) bool {
 		return true
 	}
 
-	originURL, err := url.Parse(origin)
-	if err != nil || originURL.Host == "" {
+	originURL, err := normalizeOrigin(origin)
+	if err != nil {
 		if h.logger != nil {
 			h.logger.Warn("websocket origin rejected: malformed origin url", "origin", origin)
 		}
@@ -114,16 +116,11 @@ func (h *Hub) checkOrigin(r *http.Request) bool {
 			return true
 		}
 
-		allowedURL, err := url.Parse(allowed)
-		if err == nil && allowedURL.Host != "" {
-			// Strictly compare scheme, hostname, and effective port
-			if (allowedURL.Scheme == "" || strings.EqualFold(originURL.Scheme, allowedURL.Scheme)) &&
-				strings.EqualFold(originURL.Hostname(), allowedURL.Hostname()) &&
-				originURL.Port() == allowedURL.Port() {
+		allowedURL, err := normalizeOrigin(allowed)
+		if err == nil {
+			if originURL == allowedURL {
 				return true
 			}
-		} else if strings.EqualFold(originURL.Host, allowed) || strings.EqualFold(origin, allowed) {
-			return true
 		}
 	}
 
@@ -131,6 +128,33 @@ func (h *Hub) checkOrigin(r *http.Request) bool {
 		h.logger.Warn("websocket origin rejected", "origin", origin)
 	}
 	return false
+}
+
+func normalizeOrigin(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return "", fmt.Errorf("origin must include scheme and hostname")
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return "", fmt.Errorf("unsupported origin scheme")
+	}
+	if u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("origin contains unsupported components")
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "http") {
+			port = "80"
+		} else {
+			port = "443"
+		}
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 1 || portNumber > 65535 {
+		return "", fmt.Errorf("invalid origin port")
+	}
+	return strings.ToLower(u.Scheme) + "://" + host + ":" + strconv.Itoa(portNumber), nil
 }
 
 func (h *Hub) subscribeRedisEvents() {

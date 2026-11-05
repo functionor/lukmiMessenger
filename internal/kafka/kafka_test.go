@@ -12,6 +12,37 @@ type mockDeduplicator struct {
 	processed map[string]bool
 }
 
+func TestConsumerRetriesTransientHandlerFailure(t *testing.T) {
+	c := &Consumer{}
+	attempts := 0
+	event := model.Event{ID: "retry-event", Type: model.EventMessageSent}
+	err := c.processWithRetry(context.Background(), func(context.Context, model.Event) error {
+		attempts++
+		if attempts < 3 {
+			return context.Canceled
+		}
+		return nil
+	}, event)
+	if err != nil {
+		t.Fatalf("expected retry to succeed, got %v", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+}
+
+func TestConsumerPermanentHandlerFailureStopsAfterSingleAttempt(t *testing.T) {
+	c := &Consumer{}
+	attempts := 0
+	err := c.processWithRetry(context.Background(), func(context.Context, model.Event) error {
+		attempts++
+		return &PermanentError{Err: context.Canceled}
+	}, model.Event{ID: "bad-event", Type: model.EventMessageSent})
+	if err == nil || attempts != 1 {
+		t.Fatalf("expected permanent failure after one attempt, err=%v attempts=%d", err, attempts)
+	}
+}
+
 func (m *mockDeduplicator) IsEventProcessed(_ context.Context, eventID string) (bool, error) {
 	return m.processed[eventID], nil
 }
