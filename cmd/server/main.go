@@ -114,6 +114,7 @@ func main() {
 		ReadTimeout:       cfg.ReadTimeout,
 		WriteTimeout:      cfg.WriteTimeout,
 		IdleTimeout:       cfg.IdleTimeout,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	// 8. Start HTTP Server with Graceful Shutdown
