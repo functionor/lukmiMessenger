@@ -21,6 +21,7 @@ type Config struct {
 	JWTSecret          string
 	JWTIssuer          string
 	JWTAudience        string
+	GatewayIssuer      string
 	GatewaySecret      string
 	AllowedOrigins     []string
 	AllowDegradedRedis bool
@@ -64,9 +65,13 @@ func Load() (*Config, error) {
 	jwtSecret := os.Getenv("JWT_SECRET")
 	jwtIssuer := getEnv("JWT_ISSUER", "lukmi-auth")
 	jwtAudience := getEnv("JWT_AUDIENCE", "lukmi-messaging")
+	gatewayIssuer := getEnv("GATEWAY_ISSUER", "lukmi-gateway")
 	gatewaySecret := os.Getenv("GATEWAY_SECRET")
 	originsStr := os.Getenv("ALLOWED_ORIGINS")
-	allowDegradedRedis := getBoolEnv("ALLOW_DEGRADED_REDIS", false)
+	allowDegradedRedis, err := getBoolEnv("ALLOW_DEGRADED_REDIS", false)
+	if err != nil {
+		return nil, fmt.Errorf("invalid ALLOW_DEGRADED_REDIS: must be true or false")
+	}
 
 	brokers := parseCommaList(brokersStr)
 	origins := parseCommaList(originsStr)
@@ -126,6 +131,7 @@ func Load() (*Config, error) {
 		JWTSecret:          jwtSecret,
 		JWTIssuer:          jwtIssuer,
 		JWTAudience:        jwtAudience,
+		GatewayIssuer:      gatewayIssuer,
 		GatewaySecret:      gatewaySecret,
 		AllowedOrigins:     origins,
 		AllowDegradedRedis: allowDegradedRedis,
@@ -168,6 +174,12 @@ func Load() (*Config, error) {
 		if cfg.DatabaseURL == "" || strings.Contains(cfg.DatabaseURL, "localhost:5432") {
 			return nil, errors.New("production configuration error: APP_DATABASE_URL must be set to a valid production database endpoint")
 		}
+		if cfg.RedisURL == "" || strings.Contains(cfg.RedisURL, "localhost") {
+			return nil, errors.New("production configuration error: REDIS_URL must be set to a production endpoint")
+		}
+		if len(cfg.RedpandaBrokers) == 0 || (len(cfg.RedpandaBrokers) == 1 && strings.Contains(cfg.RedpandaBrokers[0], "localhost")) {
+			return nil, errors.New("production configuration error: REDPANDA_BROKERS must be set to a production broker")
+		}
 
 		if len(cfg.AllowedOrigins) == 0 {
 			return nil, errors.New("production configuration error: ALLOWED_ORIGINS must be explicitly configured in production")
@@ -176,6 +188,9 @@ func Load() (*Config, error) {
 		for _, origin := range cfg.AllowedOrigins {
 			if origin == "*" {
 				return nil, errors.New("production configuration error: ALLOWED_ORIGINS cannot contain wildcard '*' in production")
+			}
+			if err := validateOrigin(origin); err != nil {
+				return nil, fmt.Errorf("production configuration error: invalid ALLOWED_ORIGINS entry %q: %w", origin, err)
 			}
 		}
 	}
@@ -194,6 +209,7 @@ func (c *Config) Redact() map[string]any {
 		"kafka_group_id":       c.KafkaGroupID,
 		"jwt_issuer":           c.JWTIssuer,
 		"jwt_audience":         c.JWTAudience,
+		"gateway_issuer":       c.GatewayIssuer,
 		"allowed_origins":      c.AllowedOrigins,
 		"allow_degraded_redis": c.AllowDegradedRedis,
 		"db_max_open_conns":    c.DBMaxOpenConns,
@@ -222,16 +238,37 @@ func getEnv(key, fallback string) string {
 	return fallback
 }
 
-func getBoolEnv(key string, fallback bool) bool {
+func getBoolEnv(key string, fallback bool) (bool, error) {
 	val := os.Getenv(key)
 	if val == "" {
-		return fallback
+		return fallback, nil
 	}
 	b, err := strconv.ParseBool(val)
 	if err != nil {
-		return fallback
+		return false, err
 	}
-	return b
+	return b, nil
+}
+
+func validateOrigin(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return errors.New("origin must include a scheme and hostname")
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return errors.New("origin scheme must be http or https")
+	}
+	if u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("origin must not contain credentials, path, query, or fragment")
+	}
+	if u.Port() == "" {
+		return nil
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil || port < 1 || port > 65535 {
+		return errors.New("origin port must be between 1 and 65535")
+	}
+	return nil
 }
 
 func getIntEnv(key string, fallback int) (int, error) {

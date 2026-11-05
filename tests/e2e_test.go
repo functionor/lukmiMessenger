@@ -25,6 +25,8 @@ func testCfg() *config.Config {
 	return &config.Config{
 		Env:           "development",
 		JWTSecret:     "test-jwt-secret-32bytes-minimum-key!!",
+		JWTIssuer:     "lukmi-auth",
+		JWTAudience:   "lukmi-messaging",
 		GatewaySecret: "test-gateway-secret-key-16bytes!",
 	}
 }
@@ -32,10 +34,16 @@ func testCfg() *config.Config {
 func generateJWT(userID, secret string) string {
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 		"sub": userID,
+		"iss": "lukmi-auth",
+		"aud": "lukmi-messaging",
 		"exp": time.Now().Add(time.Hour).Unix(),
 	})
 	tokenStr, _ := token.SignedString([]byte(secret))
 	return tokenStr
+}
+
+func authenticate(req *http.Request, cfg *config.Config, userID string) {
+	req.Header.Set("Authorization", "Bearer "+generateJWT(userID, cfg.JWTSecret))
 }
 
 func TestWebSocketRealtimeDeliveryAndMultiDevice(t *testing.T) {
@@ -81,8 +89,7 @@ func TestWebSocketRealtimeDeliveryAndMultiDevice(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/v1/conversations/"+conv.ID+"/messages", bytes.NewBuffer(msgBody))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-ID", "john")
-	req.Header.Set("X-Gateway-Secret", cfg.GatewaySecret)
+	authenticate(req, cfg, "john")
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -136,8 +143,7 @@ func TestE2EEAndSharedContentEndToEnd(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/v1/conversations/"+conv.ID+"/messages", bytes.NewBuffer(postShareBody))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-ID", "john")
-	req.Header.Set("X-Gateway-Secret", cfg.GatewaySecret)
+	authenticate(req, cfg, "john")
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -164,8 +170,7 @@ func TestE2EEAndSharedContentEndToEnd(t *testing.T) {
 
 	e2eeReq, _ := http.NewRequest(http.MethodPost, server.URL+"/api/v1/conversations/"+conv.ID+"/messages", bytes.NewBuffer(e2eeBody))
 	e2eeReq.Header.Set("Content-Type", "application/json")
-	e2eeReq.Header.Set("X-User-ID", "john")
-	e2eeReq.Header.Set("X-Gateway-Secret", cfg.GatewaySecret)
+	authenticate(e2eeReq, cfg, "john")
 
 	e2eeResp, err := http.DefaultClient.Do(e2eeReq)
 	if err != nil {

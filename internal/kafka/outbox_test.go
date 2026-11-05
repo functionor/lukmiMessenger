@@ -14,6 +14,21 @@ type mockOutboxRepo struct {
 	failures  map[string]int
 }
 
+type flakyPublisher struct {
+	attempts int
+	failures int
+}
+
+func (p *flakyPublisher) Publish(_ context.Context, _ model.Event) error {
+	p.attempts++
+	if p.attempts <= p.failures {
+		return context.Canceled
+	}
+	return nil
+}
+
+func (p *flakyPublisher) Close() error { return nil }
+
 func newMockOutboxRepo() *mockOutboxRepo {
 	return &mockOutboxRepo{
 		events:    make(map[string]*model.Event),
@@ -56,6 +71,7 @@ func TestOutboxProcessorPublishesPendingEvents(t *testing.T) {
 		OccurredAt:     time.Now().UTC(),
 		ConversationID: "conv-1",
 	}
+
 	repo.events[evt.ID] = evt
 
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
@@ -72,5 +88,26 @@ func TestOutboxProcessorPublishesPendingEvents(t *testing.T) {
 	publishedEvents := publisher.GetEvents()
 	if len(publishedEvents) != 1 || publishedEvents[0].ID != evt.ID {
 		t.Fatalf("unexpected published events: %+v", publishedEvents)
+	}
+}
+
+func TestOutboxProcessorRetriesTransientPublishFailure(t *testing.T) {
+	repo := newMockOutboxRepo()
+	publisher := &flakyPublisher{failures: 2}
+	processor := NewOutboxProcessor("proc-retry", repo, publisher, nil, time.Millisecond)
+	evt := &model.Event{ID: "outbox-retry", Type: model.EventMessageSent, OccurredAt: time.Now().UTC()}
+	repo.events[evt.ID] = evt
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	processor.Start(ctx)
+	time.Sleep(500 * time.Millisecond)
+	processor.Stop()
+
+	if publisher.attempts < 3 {
+		t.Fatalf("publish attempts = %d, want at least 3", publisher.attempts)
+	}
+	if !repo.published[evt.ID] {
+		t.Fatal("event should be marked published after transient retry succeeds")
 	}
 }

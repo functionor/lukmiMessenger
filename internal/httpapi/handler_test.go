@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/lukmi/messaging-service/internal/cache"
 	"github.com/lukmi/messaging-service/internal/config"
 	"github.com/lukmi/messaging-service/internal/kafka"
@@ -21,8 +23,19 @@ func testCfg() *config.Config {
 	return &config.Config{
 		Env:           "development",
 		JWTSecret:     "test-jwt-secret-32bytes-minimum-key!!",
+		JWTIssuer:     "lukmi-auth",
+		JWTAudience:   "lukmi-messaging",
 		GatewaySecret: "test-gateway-secret-key-16bytes!",
 	}
+}
+
+func authenticate(req *http.Request, cfg *config.Config, userID string) {
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub": userID, "iss": cfg.JWTIssuer, "aud": cfg.JWTAudience,
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	signed, _ := token.SignedString([]byte(cfg.JWTSecret))
+	req.Header.Set("Authorization", "Bearer "+signed)
 }
 
 func TestHealthAndReadyEndpoints(t *testing.T) {
@@ -76,8 +89,7 @@ func TestCreateAndGetConversationFlow(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/v1/conversations", bytes.NewBuffer(reqBody))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-ID", "john")
-	req.Header.Set("X-Gateway-Secret", cfg.GatewaySecret)
+	authenticate(req, cfg, "john")
 
 	client := &http.Client{}
 	resp, err := client.Do(req)
@@ -96,8 +108,7 @@ func TestCreateAndGetConversationFlow(t *testing.T) {
 
 	// 2. Fetch created conversation as "sarah" (member)
 	getReq, _ := http.NewRequest(http.MethodGet, server.URL+"/api/v1/conversations/"+conv.ID, nil)
-	getReq.Header.Set("X-User-ID", "sarah")
-	getReq.Header.Set("X-Gateway-Secret", cfg.GatewaySecret)
+	authenticate(getReq, cfg, "sarah")
 
 	getResp, err := client.Do(getReq)
 	if err != nil {
@@ -109,8 +120,7 @@ func TestCreateAndGetConversationFlow(t *testing.T) {
 
 	// 3. Unauthorized access attempt by non-member "mallory"
 	malloryReq, _ := http.NewRequest(http.MethodGet, server.URL+"/api/v1/conversations/"+conv.ID, nil)
-	malloryReq.Header.Set("X-User-ID", "mallory")
-	malloryReq.Header.Set("X-Gateway-Secret", cfg.GatewaySecret)
+	authenticate(malloryReq, cfg, "mallory")
 
 	malloryResp, err := client.Do(malloryReq)
 	if err != nil {
@@ -145,8 +155,7 @@ func TestSendMessageAndSyncFlow(t *testing.T) {
 	})
 	sendReq, _ := http.NewRequest(http.MethodPost, server.URL+"/api/v1/conversations/"+c.ID+"/messages", bytes.NewBuffer(msgBody))
 	sendReq.Header.Set("Content-Type", "application/json")
-	sendReq.Header.Set("X-User-ID", "john")
-	sendReq.Header.Set("X-Gateway-Secret", cfg.GatewaySecret)
+	authenticate(sendReq, cfg, "john")
 
 	sendResp, err := client.Do(sendReq)
 	if err != nil {
@@ -169,8 +178,7 @@ func TestSendMessageAndSyncFlow(t *testing.T) {
 	})
 	shareReq, _ := http.NewRequest(http.MethodPost, server.URL+"/api/v1/conversations/"+c.ID+"/messages", bytes.NewBuffer(shareBody))
 	shareReq.Header.Set("Content-Type", "application/json")
-	shareReq.Header.Set("X-User-ID", "john")
-	shareReq.Header.Set("X-Gateway-Secret", cfg.GatewaySecret)
+	authenticate(shareReq, cfg, "john")
 
 	shareResp, err := client.Do(shareReq)
 	if err != nil {
@@ -188,8 +196,7 @@ func TestSendMessageAndSyncFlow(t *testing.T) {
 
 	// Sync messages as Sarah
 	syncReq, _ := http.NewRequest(http.MethodGet, server.URL+"/api/v1/conversations/"+c.ID+"/messages", nil)
-	syncReq.Header.Set("X-User-ID", "sarah")
-	syncReq.Header.Set("X-Gateway-Secret", cfg.GatewaySecret)
+	authenticate(syncReq, cfg, "sarah")
 
 	syncResp, err := client.Do(syncReq)
 	if err != nil {
@@ -230,8 +237,7 @@ func TestMarkReadAndDeleteEndpoints(t *testing.T) {
 
 	// Mark read
 	readReq, _ := http.NewRequest(http.MethodPost, server.URL+"/api/v1/conversations/"+c.ID+"/messages/"+msg.ID+"/read", nil)
-	readReq.Header.Set("X-User-ID", "sarah")
-	readReq.Header.Set("X-Gateway-Secret", cfg.GatewaySecret)
+	authenticate(readReq, cfg, "sarah")
 
 	readResp, err := client.Do(readReq)
 	if err != nil {
@@ -243,8 +249,7 @@ func TestMarkReadAndDeleteEndpoints(t *testing.T) {
 
 	// Delete message
 	delReq, _ := http.NewRequest(http.MethodDelete, server.URL+"/api/v1/conversations/"+c.ID+"/messages/"+msg.ID, nil)
-	delReq.Header.Set("X-User-ID", "john")
-	delReq.Header.Set("X-Gateway-Secret", cfg.GatewaySecret)
+	authenticate(delReq, cfg, "john")
 
 	delResp, err := client.Do(delReq)
 	if err != nil {

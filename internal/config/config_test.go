@@ -53,6 +53,8 @@ func TestConfigLoadProductionValid(t *testing.T) {
 	_ = os.Setenv("JWT_SECRET", "super-secret-production-jwt-key-32bytes-minimum!!")
 	_ = os.Setenv("GATEWAY_SECRET", "super-secret-gateway-key-16bytes!!")
 	_ = os.Setenv("ALLOWED_ORIGINS", "https://app.lukmi.com")
+	_ = os.Setenv("REDIS_URL", "redis://redis.prod.internal:6379")
+	_ = os.Setenv("REDPANDA_BROKERS", "kafka.prod.internal:9092")
 
 	cfg, err := Load()
 	if err != nil {
@@ -84,6 +86,27 @@ func TestConfigLoadInvalidPort(t *testing.T) {
 	_, err := Load()
 	if err == nil {
 		t.Fatal("expected error when PORT is invalid")
+	}
+}
+
+func TestConfigLoadRejectsInvalidBoolean(t *testing.T) {
+	os.Clearenv()
+	_ = os.Setenv("ENV", "development")
+	_ = os.Setenv("ALLOW_DEGRADED_REDIS", "sometimes")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected invalid boolean to fail configuration loading")
+	}
+}
+
+func TestConfigLoadProductionRejectsMalformedOrigin(t *testing.T) {
+	os.Clearenv()
+	_ = os.Setenv("ENV", "production")
+	_ = os.Setenv("APP_DATABASE_URL", "postgres://db.prod.internal:5432/lukmi_prod?sslmode=verify-full")
+	_ = os.Setenv("JWT_SECRET", "super-secret-production-jwt-key-32bytes-minimum!!")
+	_ = os.Setenv("GATEWAY_SECRET", "super-secret-gateway-key-16bytes!!")
+	_ = os.Setenv("ALLOWED_ORIGINS", "https://app.lukmi.com/path")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected malformed origin to fail production configuration loading")
 	}
 }
 

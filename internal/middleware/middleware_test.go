@@ -16,12 +16,20 @@ func testConfig() *config.Config {
 		JWTSecret:     "test-jwt-secret-32bytes-minimum-key!!",
 		JWTIssuer:     "lukmi-auth",
 		JWTAudience:   "lukmi-messaging",
+		GatewayIssuer: "lukmi-gateway",
 		GatewaySecret: "test-gateway-secret-key-16bytes!",
 	}
 }
 
-func TestAuthMiddlewareGatewaySecretSuccess(t *testing.T) {
+func TestAuthMiddlewareGatewayAssertionSuccess(t *testing.T) {
 	cfg := testConfig()
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub": "valid-user-123",
+		"iss": cfg.GatewayIssuer,
+		"aud": cfg.JWTAudience,
+		"exp": time.Now().Add(time.Minute).Unix(),
+	})
+	assertion, _ := token.SignedString([]byte(cfg.GatewaySecret))
 	authHandler := Auth(cfg, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		uid := GetUserID(r.Context())
 		if uid != "valid-user-123" {
@@ -31,13 +39,28 @@ func TestAuthMiddlewareGatewaySecretSuccess(t *testing.T) {
 	}))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations", nil)
-	req.Header.Set("X-User-ID", "valid-user-123")
-	req.Header.Set("X-Gateway-Secret", cfg.GatewaySecret)
+	req.Header.Set("X-Gateway-Assertion", assertion)
 	rec := httptest.NewRecorder()
 
 	authHandler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+
+}
+
+func TestAuthMiddlewareUnsignedIdentityHeadersRejected(t *testing.T) {
+	cfg := testConfig()
+	authHandler := Auth(cfg, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations", nil)
+	req.Header.Set("X-User-ID", "attacker")
+	req.Header.Set("X-Gateway-Secret", cfg.GatewaySecret)
+	rec := httptest.NewRecorder()
+	authHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 for unsigned identity headers", rec.Code)
 	}
 }
 
