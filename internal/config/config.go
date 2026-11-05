@@ -23,6 +23,7 @@ type Config struct {
 	JWTAudience        string
 	GatewayIssuer      string
 	GatewaySecret      string
+	GatewayPublicKey   string
 	AllowedOrigins     []string
 	AllowDegradedRedis bool
 	ReadTimeout        time.Duration
@@ -67,6 +68,7 @@ func Load() (*Config, error) {
 	jwtAudience := getEnv("JWT_AUDIENCE", "lukmi-messaging")
 	gatewayIssuer := getEnv("GATEWAY_ISSUER", "lukmi-gateway")
 	gatewaySecret := os.Getenv("GATEWAY_SECRET")
+	gatewayPublicKey := os.Getenv("GATEWAY_PUBLIC_KEY")
 	originsStr := os.Getenv("ALLOWED_ORIGINS")
 	allowDegradedRedis, err := getBoolEnv("ALLOW_DEGRADED_REDIS", false)
 	if err != nil {
@@ -133,6 +135,7 @@ func Load() (*Config, error) {
 		JWTAudience:        jwtAudience,
 		GatewayIssuer:      gatewayIssuer,
 		GatewaySecret:      gatewaySecret,
+		GatewayPublicKey:   gatewayPublicKey,
 		AllowedOrigins:     origins,
 		AllowDegradedRedis: allowDegradedRedis,
 		ReadTimeout:        time.Duration(readTimeoutSec) * time.Second,
@@ -167,8 +170,8 @@ func Load() (*Config, error) {
 			return nil, errors.New("production configuration error: JWT_SECRET must be explicitly configured with at least 32 characters in production")
 		}
 
-		if cfg.GatewaySecret == "" || len(cfg.GatewaySecret) < 16 {
-			return nil, errors.New("production configuration error: GATEWAY_SECRET must be explicitly configured with at least 16 characters in production")
+		if strings.TrimSpace(cfg.GatewayPublicKey) == "" {
+			return nil, errors.New("production configuration error: GATEWAY_PUBLIC_KEY must be explicitly configured in production")
 		}
 
 		if cfg.DatabaseURL == "" || strings.Contains(cfg.DatabaseURL, "localhost:5432") {

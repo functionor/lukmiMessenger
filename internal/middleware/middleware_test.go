@@ -1,6 +1,10 @@
 package middleware
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -47,6 +51,40 @@ func TestAuthMiddlewareGatewayAssertionSuccess(t *testing.T) {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 
+}
+
+func TestAuthMiddlewareRS256GatewayAssertion(t *testing.T) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	publicDER, err := x509.MarshalPKIXPublicKey(&privateKey.PublicKey)
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+	cfg := testConfig()
+	cfg.GatewayPublicKey = string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: publicDER}))
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+		"sub": "rsa-user", "iss": cfg.GatewayIssuer, "aud": cfg.JWTAudience,
+		"exp": time.Now().Add(time.Minute).Unix(),
+	})
+	assertion, err := token.SignedString(privateKey)
+	if err != nil {
+		t.Fatalf("sign assertion: %v", err)
+	}
+	handler := Auth(cfg, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := GetUserID(r.Context()); got != "rsa-user" {
+			t.Fatalf("user id = %q, want rsa-user", got)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations", nil)
+	req.Header.Set("X-Gateway-Assertion", assertion)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
 }
 
 func TestAuthMiddlewareUnsignedIdentityHeadersRejected(t *testing.T) {
@@ -167,5 +205,23 @@ func TestAuthMiddlewareMissingCredentials(t *testing.T) {
 	authHandler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401 for missing credentials", rec.Code)
+	}
+}
+
+func TestAuthMiddlewareRejectsQueryTokenOnHTTP(t *testing.T) {
+	cfg := testConfig()
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub": "query-user", "iss": cfg.JWTIssuer, "aud": cfg.JWTAudience,
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	signed, _ := token.SignedString([]byte(cfg.JWTSecret))
+	handler := Auth(cfg, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations?token="+signed, nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 for query token on HTTP endpoint", rec.Code)
 	}
 }

@@ -3,6 +3,7 @@ package kafka
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -15,6 +16,10 @@ import (
 type EventPublisher interface {
 	Publish(ctx context.Context, event model.Event) error
 	Close() error
+}
+
+type ReadinessChecker interface {
+	Ready(ctx context.Context) error
 }
 
 type DeadLetterPublisher interface {
@@ -32,10 +37,11 @@ type Deduplicator interface {
 }
 
 type Producer struct {
-	writer *kafka.Writer
-	logger *slog.Logger
-	topic  string
-	dlq    *kafka.Writer
+	writer  *kafka.Writer
+	logger  *slog.Logger
+	topic   string
+	brokers []string
+	dlq     *kafka.Writer
 }
 
 func NewProducer(brokers []string, topic string, logger *slog.Logger) (*Producer, error) {
@@ -54,9 +60,10 @@ func NewProducer(brokers []string, topic string, logger *slog.Logger) (*Producer
 	}
 
 	return &Producer{
-		writer: writer,
-		logger: logger,
-		topic:  topic,
+		writer:  writer,
+		logger:  logger,
+		topic:   topic,
+		brokers: brokers,
 		dlq: &kafka.Writer{
 			Addr:         kafka.TCP(brokers...),
 			Topic:        topic + ".dlq",
@@ -66,6 +73,18 @@ func NewProducer(brokers []string, topic string, logger *slog.Logger) (*Producer
 			Async:        false,
 		},
 	}, nil
+}
+
+func (p *Producer) Ready(ctx context.Context) error {
+	if len(p.brokers) == 0 {
+		return fmt.Errorf("no kafka brokers configured")
+	}
+	dialer := &kafka.Dialer{Timeout: 2 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", p.brokers[0])
+	if err != nil {
+		return fmt.Errorf("kafka broker unavailable: %w", err)
+	}
+	return conn.Close()
 }
 
 func (p *Producer) Publish(ctx context.Context, event model.Event) error {
@@ -252,7 +271,8 @@ func (c *Consumer) processWithRetry(ctx context.Context, handler func(context.Co
 		if err == nil {
 			return nil
 		}
-		if _, permanent := err.(*PermanentError); permanent || attempt == maxAttempts {
+		var permanentErr *PermanentError
+		if errors.As(err, &permanentErr) || attempt == maxAttempts {
 			return err
 		}
 		if !sleepWithContext(ctx, time.Duration(1<<(attempt-1))*250*time.Millisecond) {
@@ -321,6 +341,10 @@ func (m *MemoryPublisher) Publish(_ context.Context, event model.Event) error {
 }
 
 func (m *MemoryPublisher) Close() error {
+	return nil
+}
+
+func (m *MemoryPublisher) Ready(_ context.Context) error {
 	return nil
 }
 

@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -40,6 +41,18 @@ func TestConsumerPermanentHandlerFailureStopsAfterSingleAttempt(t *testing.T) {
 	}, model.Event{ID: "bad-event", Type: model.EventMessageSent})
 	if err == nil || attempts != 1 {
 		t.Fatalf("expected permanent failure after one attempt, err=%v attempts=%d", err, attempts)
+	}
+}
+
+func TestConsumerWrappedPermanentHandlerFailureStopsAfterSingleAttempt(t *testing.T) {
+	c := &Consumer{}
+	attempts := 0
+	err := c.processWithRetry(context.Background(), func(context.Context, model.Event) error {
+		attempts++
+		return fmt.Errorf("wrapped: %w", &PermanentError{Err: context.Canceled})
+	}, model.Event{ID: "wrapped-bad-event", Type: model.EventMessageSent})
+	if err == nil || attempts != 1 {
+		t.Fatalf("expected wrapped permanent failure after one attempt, err=%v attempts=%d", err, attempts)
 	}
 }
 

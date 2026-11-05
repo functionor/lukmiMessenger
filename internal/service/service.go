@@ -185,7 +185,10 @@ func (s *Service) SendMessage(ctx context.Context, senderID string, conversation
 		UpdatedAt:      now,
 	}
 
-	recipients, _ := s.repo.Members(ctx, conversationID)
+	recipients, err := s.repo.Members(ctx, conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load conversation recipients: %w", err)
+	}
 
 	event := &model.Event{
 		ID:             s.id(),
@@ -246,7 +249,10 @@ func (s *Service) MarkRead(ctx context.Context, userID, conversationID, messageI
 		ReadAt:         now,
 	}
 
-	recipients, _ := s.repo.Members(ctx, conversationID)
+	recipients, err := s.repo.Members(ctx, conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load conversation recipients: %w", err)
+	}
 
 	event := &model.Event{
 		ID:             s.id(),
@@ -279,7 +285,10 @@ func (s *Service) DeleteMessage(ctx context.Context, userID, conversationID, mes
 		return repository.ErrNotMember
 	}
 
-	recipients, _ := s.repo.Members(ctx, conversationID)
+	recipients, err := s.repo.Members(ctx, conversationID)
+	if err != nil {
+		return fmt.Errorf("failed to load conversation recipients: %w", err)
+	}
 	now := s.now()
 
 	event := &model.Event{

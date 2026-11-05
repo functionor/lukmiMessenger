@@ -283,7 +283,9 @@ func (p *PostgresRepository) CreateMessageWithOutbox(ctx context.Context, m *mod
 		return nil, err
 	}
 
-	_, _ = tx.ExecContext(ctx, `UPDATE conversations SET updated_at = $1 WHERE conversation_id = $2`, m.CreatedAt, m.ConversationID)
+	if _, err := tx.ExecContext(ctx, `UPDATE conversations SET updated_at = $1 WHERE conversation_id = $2`, m.CreatedAt, m.ConversationID); err != nil {
+		return nil, fmt.Errorf("failed to update conversation timestamp: %w", err)
+	}
 
 	if event != nil {
 		payloadBytes, err := json.Marshal(event)

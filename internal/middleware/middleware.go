@@ -3,7 +3,10 @@ package middleware
 import (
 	"context"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -47,8 +50,8 @@ func Auth(cfg *config.Config, _ *slog.Logger) func(http.Handler) http.Handler {
 				tokenStr := ""
 				if strings.HasPrefix(authHeader, "Bearer ") {
 					tokenStr = strings.TrimPrefix(authHeader, "Bearer ")
-				} else if queryToken := r.URL.Query().Get("token"); queryToken != "" {
-					tokenStr = queryToken
+				} else if r.URL.Path == "/api/v1/ws" && queryTokenAllowed(cfg) {
+					tokenStr = r.URL.Query().Get("token")
 				}
 				userID = parseUserToken(tokenStr, cfg)
 			}
@@ -58,16 +61,25 @@ func Auth(cfg *config.Config, _ *slog.Logger) func(http.Handler) http.Handler {
 			}
 
 			ctx := context.WithValue(r.Context(), UserIDKey, userID)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			*r = *r.WithContext(ctx)
+			next.ServeHTTP(w, r)
 		})
 	}
 }
 
 func parseIdentityAssertion(tokenStr string, cfg *config.Config) string {
-	if tokenStr == "" || cfg.GatewaySecret == "" {
+	if tokenStr == "" {
 		return ""
 	}
-	parsed, err := parseSignedToken(tokenStr, cfg.GatewaySecret)
+	var parsed *jwt.Token
+	var err error
+	if cfg.GatewayPublicKey != "" {
+		parsed, err = parseGatewayAssertion(tokenStr, cfg.GatewayPublicKey)
+	} else if !cfg.IsProduction() {
+		parsed, err = parseSignedToken(tokenStr, cfg.GatewaySecret)
+	} else {
+		return ""
+	}
 	if err != nil || !parsed.Valid {
 		return ""
 	}
@@ -79,6 +91,9 @@ func parseIdentityAssertion(tokenStr string, cfg *config.Config) string {
 	audience, audienceOK := claims["aud"].(string)
 	sub, _ := claims["sub"].(string)
 	if !issuerOK || issuer != cfg.GatewayIssuer || !audienceOK || audience != cfg.JWTAudience {
+		return ""
+	}
+	if !issuedAtValid(claims) {
 		return ""
 	}
 	if !validUserIDRegex.MatchString(sub) {
@@ -104,6 +119,9 @@ func parseUserToken(tokenStr string, cfg *config.Config) string {
 	if !issuerOK || issuer != cfg.JWTIssuer || !audienceOK || audience != cfg.JWTAudience {
 		return ""
 	}
+	if !issuedAtValid(claims) {
+		return ""
+	}
 	sub, _ := claims["sub"].(string)
 	if sub == "" {
 		sub, _ = claims["user_id"].(string)
@@ -123,6 +141,39 @@ func parseSignedToken(tokenStr, secret string) (*jwt.Token, error) {
 	}, jwt.WithExpirationRequired())
 }
 
+func parseGatewayAssertion(tokenStr, publicKeyPEM string) (*jwt.Token, error) {
+	block, _ := pem.Decode([]byte(publicKeyPEM))
+	if block == nil {
+		return nil, fmt.Errorf("invalid gateway public key PEM")
+	}
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("invalid gateway public key: %w", err)
+	}
+	publicKey, ok := key.(*rsa.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("gateway public key must be RSA")
+	}
+	return jwt.Parse(tokenStr, func(token *jwt.Token) (interface{}, error) {
+		if token.Method.Alg() != jwt.SigningMethodRS256.Alg() {
+			return nil, fmt.Errorf("unsupported gateway signing algorithm: %s", token.Method.Alg())
+		}
+		return publicKey, nil
+	}, jwt.WithExpirationRequired())
+}
+
+func queryTokenAllowed(cfg *config.Config) bool {
+	return cfg.IsDevelopment() || cfg.IsTest()
+}
+
+func issuedAtValid(claims jwt.MapClaims) bool {
+	issuedAt, err := claims.GetIssuedAt()
+	if err != nil {
+		return false
+	}
+	return issuedAt == nil || !issuedAt.After(time.Now().Add(time.Minute))
+}
+
 func GetUserID(ctx context.Context) string {
 	if val, ok := ctx.Value(UserIDKey).(string); ok {
 		return val
@@ -140,7 +191,8 @@ func RequestID(next http.Handler) http.Handler {
 		}
 		w.Header().Set("X-Request-ID", reqID)
 		ctx := context.WithValue(r.Context(), RequestIDKey, reqID)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		*r = *r.WithContext(ctx)
+		next.ServeHTTP(w, r)
 	})
 }
 

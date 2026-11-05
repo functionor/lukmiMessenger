@@ -69,6 +69,12 @@ func (h *Handler) readyz(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if checker, ok := h.publisher.(kafka.ReadinessChecker); ok {
+		if err := checker.Ready(r.Context()); err != nil {
+			response.Error(w, http.StatusServiceUnavailable, "service unavailable")
+			return
+		}
+	}
 	response.JSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 

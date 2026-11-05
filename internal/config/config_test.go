@@ -23,7 +23,7 @@ func TestConfigLoadProductionFailsWithoutAppDatabaseURL(t *testing.T) {
 	os.Clearenv()
 	_ = os.Setenv("ENV", "production")
 	_ = os.Setenv("JWT_SECRET", "super-secret-production-jwt-key-32bytes-minimum!!")
-	_ = os.Setenv("GATEWAY_SECRET", "super-secret-gateway-key-16bytes!!")
+	_ = os.Setenv("GATEWAY_PUBLIC_KEY", "production-public-key")
 	_ = os.Setenv("ALLOWED_ORIGINS", "https://app.lukmi.com")
 
 	_, err := Load()
@@ -37,7 +37,7 @@ func TestConfigLoadProductionRejectsWildcardOrigin(t *testing.T) {
 	_ = os.Setenv("ENV", "production")
 	_ = os.Setenv("APP_DATABASE_URL", "postgres://lukmi_app:pass@db.prod.internal:5432/lukmi_prod?sslmode=verify-full")
 	_ = os.Setenv("JWT_SECRET", "super-secret-production-jwt-key-32bytes-minimum!!")
-	_ = os.Setenv("GATEWAY_SECRET", "super-secret-gateway-key-16bytes!!")
+	_ = os.Setenv("GATEWAY_PUBLIC_KEY", "production-public-key")
 	_ = os.Setenv("ALLOWED_ORIGINS", "*") // Wildcard rejected in production
 
 	_, err := Load()
@@ -51,7 +51,7 @@ func TestConfigLoadProductionValid(t *testing.T) {
 	_ = os.Setenv("ENV", "production")
 	_ = os.Setenv("APP_DATABASE_URL", "postgres://lukmi_app:pass@db.prod.internal:5432/lukmi_prod?sslmode=verify-full")
 	_ = os.Setenv("JWT_SECRET", "super-secret-production-jwt-key-32bytes-minimum!!")
-	_ = os.Setenv("GATEWAY_SECRET", "super-secret-gateway-key-16bytes!!")
+	_ = os.Setenv("GATEWAY_PUBLIC_KEY", "production-public-key")
 	_ = os.Setenv("ALLOWED_ORIGINS", "https://app.lukmi.com")
 	_ = os.Setenv("REDIS_URL", "redis://redis.prod.internal:6379")
 	_ = os.Setenv("REDPANDA_BROKERS", "kafka.prod.internal:9092")

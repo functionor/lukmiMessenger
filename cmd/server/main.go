@@ -105,7 +105,7 @@ func main() {
 
 	// 7. Construct HTTP Handler & Routes
 	handler := httpapi.New(cfg, repo, svc, hub, c, publisher)
-	handlerWithMiddleware := middleware.Logging(logger)(handler.Routes())
+	handlerWithMiddleware := middleware.RequestID(middleware.Logging(logger)(handler.Routes()))
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
