@@ -57,7 +57,7 @@ func (op *OutboxProcessor) Start(ctx context.Context) {
 		for {
 			select {
 			case <-procCtx.Done():
-				op.flushPending(context.Background())
+				op.flushPending(context.WithoutCancel(procCtx))
 				return
 			case <-ticker.C:
 				op.processBatch(procCtx)
