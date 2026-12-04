@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/lukmi/messaging-service/internal/kafka"
 	"github.com/lukmi/messaging-service/internal/model"
 	"github.com/lukmi/messaging-service/internal/repository"
+	kafkago "github.com/segmentio/kafka-go"
 )
 
 func TestInfrastructureConnectivity(t *testing.T) {
@@ -63,7 +65,11 @@ func TestInfrastructureConnectivity(t *testing.T) {
 		if topic == "" {
 			topic = "messaging-integration"
 		}
-		producer, err := kafka.NewProducer(strings.Split(brokers, ","), topic, nil)
+		brokerList := strings.Split(brokers, ",")
+		if err := ensureKafkaTopic(ctx, brokerList, topic); err != nil {
+			t.Fatalf("create Kafka integration topic: %v", err)
+		}
+		producer, err := kafka.NewProducer(brokerList, topic, nil)
 		if err != nil {
 			t.Fatalf("configure Kafka producer: %v", err)
 		}
@@ -81,4 +87,55 @@ func TestInfrastructureConnectivity(t *testing.T) {
 			t.Fatalf("publish Kafka integration event: %v", err)
 		}
 	})
+}
+
+func ensureKafkaTopic(ctx context.Context, brokers []string, topic string) error {
+	if len(brokers) == 0 {
+		return fmt.Errorf("no Kafka brokers configured")
+	}
+
+	client := &kafkago.Client{
+		Addr:    kafkago.TCP(brokers[0]),
+		Timeout: 5 * time.Second,
+	}
+	response, err := client.CreateTopics(ctx, &kafkago.CreateTopicsRequest{
+		Topics: []kafkago.TopicConfig{{
+			Topic:             topic,
+			NumPartitions:     1,
+			ReplicationFactor: 1,
+		}},
+	})
+	if err != nil {
+		return fmt.Errorf("create Kafka topic %q: %w", topic, err)
+	}
+	if err := response.Errors[topic]; err != nil && !errors.Is(err, kafkago.TopicAlreadyExists) {
+		return fmt.Errorf("create Kafka topic %q: %w", topic, err)
+	}
+
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		metadata, err := client.Metadata(ctx, &kafkago.MetadataRequest{Topics: []string{topic}})
+		if err == nil && len(metadata.Topics) == 1 {
+			topicMetadata := metadata.Topics[0]
+			if topicMetadata.Error == nil && len(topicMetadata.Partitions) > 0 {
+				ready := true
+				for _, partition := range topicMetadata.Partitions {
+					if partition.Error != nil || partition.Leader.ID < 0 {
+						ready = false
+						break
+					}
+				}
+				if ready {
+					return nil
+				}
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for Kafka topic %q: %w", topic, ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
