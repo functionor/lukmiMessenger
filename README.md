@@ -24,6 +24,10 @@ Messaging Service
      └── Kafka/Redpanda (Messaging Domain Events)
 ```
 
+The historical gateway-secret label in the diagram is not accepted as identity
+proof. Gateway requests use `X-Gateway-Assertion` (a short-lived RS256 JWT);
+production rejects the development-only `GATEWAY_SECRET` setting.
+
 ### Critical Boundaries
 - **Resource Ownership**: Shared content (`POST_SHARE`, `PROFILE_SHARE`, `STORY_SHARE`) stores only the resource `reference_id`. The Messaging Service never queries Content, User, or Story services. Clients fetch full resources directly via the API Gateway.
 - **Media**: Messages with media reference `media_id`. Binary media storage is owned by Media Service / Cloudflare R2.
@@ -102,7 +106,10 @@ marker.
 | `GATEWAY_ISSUER` | Expected issuer for signed gateway assertions | Default: `lukmi-gateway` |
 | `GATEWAY_PUBLIC_KEY` | PEM-encoded RSA public key used to verify gateway assertions | Required in production |
 | `GATEWAY_SECRET` | Development/test-only HMAC compatibility key | Never use in production |
+| `METRICS_BEARER_TOKEN` | Dedicated bearer credential for `/metrics` | Required in production (minimum 32 characters) |
 | `ALLOWED_ORIGINS` | Comma-separated allowed WebSocket origins | Required in production |
+| `RATE_LIMIT_IP_PER_MINUTE` | Request limit per direct peer IP address | Default: `600` |
+| `RATE_LIMIT_USER_PER_MINUTE` | Request limit per authenticated user | Default: `1200` |
 | `KAFKA_TLS_ENABLED` | Enables TLS for Kafka/Redpanda transport | Required in production |
 | `KAFKA_SASL_MECHANISM` | Optional Kafka SASL mechanism (`plain`) | Required with SASL credentials |
 | `KAFKA_SASL_USERNAME` / `KAFKA_SASL_PASSWORD` | Kafka SASL credentials | Never log or commit |
@@ -116,13 +123,30 @@ marker.
 | `OUTBOX_RETRY_BASE_MS` | Exponential retry base delay | Default: `100` |
 
 Production PostgreSQL URLs must use `sslmode=verify-full`; Redis URLs must use
-`rediss://`. The `/metrics` endpoint exposes low-cardinality outbox worker
-counters and database gauges in Prometheus text format and does not include
-payloads or user data. Restrict `/metrics` at the network or gateway layer to
-trusted monitoring clients.
+`rediss://`. In production, `/metrics` requires the dedicated
+`Authorization: Bearer <METRICS_BEARER_TOKEN>` credential; it is not covered by
+the application-user authentication token. The endpoint exposes low-cardinality
+outbox worker counters and database gauges in Prometheus text format and does
+not include payloads or user data. Keep it behind network controls as well,
+and provision the bearer token through the deployment secret manager.
 Production Kafka requires TLS; SASL/PLAIN credentials are supported only over
 TLS. Production gateway authentication requires `GATEWAY_PUBLIC_KEY`; the
 development-only `GATEWAY_SECRET` compatibility key is rejected in production.
+API requests are additionally limited per direct peer IP and authenticated
+user. These counters are process-local and do not replace gateway/WAF limits;
+when traffic passes through a shared proxy, tune the IP limit for that proxy
+and retain upstream per-client limits.
+
+When a WebSocket client's outbound buffer is full, the service disconnects that
+client instead of silently dropping and continuing. Clients should reconnect
+and synchronize persisted messages through the REST history endpoints after a
+disconnect. WebSocket delivery is still not an exactly-once or durable stream.
+
+CI starts PostgreSQL, Redis, and Redpanda and runs connectivity smoke tests
+against all three. These tests exercise service connections and basic commands,
+but do not apply or validate the externally owned `lukmi_database` migrations,
+or prove production TLS/SASL credentials and deployment topology. Those still
+require an environment with the actual secrets, certificates, and schema.
 
 ---
 

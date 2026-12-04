@@ -69,7 +69,7 @@ func TestHealthAndReadyEndpoints(t *testing.T) {
 	}
 }
 
-func TestMetricsEndpointExposesOutboxStatsWithoutAuthentication(t *testing.T) {
+func TestMetricsEndpointExposesOutboxStatsInDevelopment(t *testing.T) {
 	cfg := testCfg()
 	repo := repository.NewMemoryRepository()
 	memCache := cache.NewMemoryCache()
@@ -94,6 +94,103 @@ func TestMetricsEndpointExposesOutboxStatsWithoutAuthentication(t *testing.T) {
 	for _, metric := range []string{"lukmi_outbox_pending", "lukmi_outbox_processing", "lukmi_outbox_oldest_pending_age_seconds", "lukmi_outbox_worker_active"} {
 		if !bytes.Contains(body.Bytes(), []byte(metric)) {
 			t.Errorf("metrics response missing %q", metric)
+		}
+	}
+}
+
+func TestMetricsEndpointRequiresBearerTokenInProduction(t *testing.T) {
+	cfg := testCfg()
+	cfg.Env = "production"
+	cfg.MetricsBearerToken = "production-metrics-token-with-at-least-32-bytes"
+	repo := repository.NewMemoryRepository()
+	memCache := cache.NewMemoryCache()
+	publisher := kafka.NewMemoryPublisher(nil)
+	hub := websocket.NewHub(cfg, memCache, nil)
+	server := httptest.NewServer(New(cfg, repo, service.New(repo, publisher, hub), hub, memCache, publisher).Routes())
+	defer server.Close()
+
+	request := func(token string) *http.Response {
+		req, err := http.NewRequest(http.MethodGet, server.URL+"/metrics", nil)
+		if err != nil {
+			t.Fatalf("create metrics request: %v", err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("metrics request failed: %v", err)
+		}
+		return resp
+	}
+
+	for _, token := range []string{"", "wrong-production-metrics-token"} {
+		resp := request(token)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("metrics status with invalid token = %d, want %d", resp.StatusCode, http.StatusUnauthorized)
+		}
+	}
+	resp := request(cfg.MetricsBearerToken)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("metrics status with valid token = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+}
+
+func TestRoutesRateLimitByRemoteIPAndAuthenticatedUser(t *testing.T) {
+	cfg := testCfg()
+	cfg.RateLimitIPPerMinute = 1
+	cfg.RateLimitUserPerMinute = 100
+	repo := repository.NewMemoryRepository()
+	memCache := cache.NewMemoryCache()
+	publisher := kafka.NewMemoryPublisher(nil)
+	hub := websocket.NewHub(cfg, memCache, nil)
+	server := httptest.NewServer(New(cfg, repo, service.New(repo, publisher, hub), hub, memCache, publisher).Routes())
+	defer server.Close()
+
+	for i, wantStatus := range []int{http.StatusUnauthorized, http.StatusTooManyRequests} {
+		resp, err := http.Get(server.URL + "/api/v1/conversations")
+		if err != nil {
+			t.Fatalf("unauthenticated request %d failed: %v", i+1, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != wantStatus {
+			t.Fatalf("unauthenticated request %d status = %d, want %d", i+1, resp.StatusCode, wantStatus)
+		}
+		if resp.StatusCode == http.StatusTooManyRequests && resp.Header.Get("Retry-After") == "" {
+			t.Fatal("rate-limited response is missing Retry-After")
+		}
+	}
+}
+
+func TestRoutesRateLimitByAuthenticatedUser(t *testing.T) {
+	cfg := testCfg()
+	cfg.RateLimitIPPerMinute = 100
+	cfg.RateLimitUserPerMinute = 1
+	repo := repository.NewMemoryRepository()
+	memCache := cache.NewMemoryCache()
+	publisher := kafka.NewMemoryPublisher(nil)
+	hub := websocket.NewHub(cfg, memCache, nil)
+	server := httptest.NewServer(New(cfg, repo, service.New(repo, publisher, hub), hub, memCache, publisher).Routes())
+	defer server.Close()
+
+	for i, wantStatus := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		req, err := http.NewRequest(http.MethodGet, server.URL+"/api/v1/conversations", nil)
+		if err != nil {
+			t.Fatalf("create authenticated request: %v", err)
+		}
+		authenticate(req, cfg, "rate-limited-user")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("authenticated request %d failed: %v", i+1, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != wantStatus {
+			t.Fatalf("authenticated request %d status = %d, want %d", i+1, resp.StatusCode, wantStatus)
+		}
+		if resp.StatusCode == http.StatusTooManyRequests && resp.Header.Get("Retry-After") == "" {
+			t.Fatal("rate-limited response is missing Retry-After")
 		}
 	}
 }

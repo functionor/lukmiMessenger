@@ -33,6 +33,7 @@ func setProductionBase(t *testing.T) {
 	_ = os.Setenv("REDPANDA_BROKERS", "kafka.prod.internal:9092")
 	_ = os.Setenv("KAFKA_TLS_ENABLED", "true")
 	_ = os.Setenv("ALLOWED_ORIGINS", "https://app.lukmi.com")
+	_ = os.Setenv("METRICS_BEARER_TOKEN", "production-metrics-token-with-at-least-32-bytes")
 }
 
 func TestConfigLoadDevelopmentDefaults(t *testing.T) {
@@ -95,6 +96,20 @@ func TestConfigLoadProductionRejectsGatewaySecret(t *testing.T) {
 	_ = os.Setenv("GATEWAY_SECRET", "development-only-secret")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected production Load to reject GATEWAY_SECRET")
+	}
+}
+
+func TestConfigLoadProductionRequiresMetricsToken(t *testing.T) {
+	setProductionBase(t)
+	_ = os.Unsetenv("METRICS_BEARER_TOKEN")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected production Load to require METRICS_BEARER_TOKEN")
+	}
+
+	setProductionBase(t)
+	_ = os.Setenv("METRICS_BEARER_TOKEN", "short")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected production Load to reject a short metrics token")
 	}
 }
 

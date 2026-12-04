@@ -68,6 +68,11 @@ func main() {
 	} else {
 		logger.Info("connected to redis cache")
 		c = redisCache
+		defer func() {
+			if err := redisCache.Close(); err != nil {
+				logger.Error("failed to close redis connection", "error", err)
+			}
+		}()
 	}
 
 	// 3. Initialize Kafka Event Publisher (Redpanda/Kafka mandatory in production)

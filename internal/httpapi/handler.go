@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,10 +53,22 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("/api/v1/conversations/", h.conversation)
 
 	authMiddleware := middleware.Auth(h.cfg, nil)
-	return middleware.Logging(nil)(authMiddleware(mux))
+	userRateLimit := middleware.RateLimitByUser(h.cfg.RateLimitUserPerMinute)
+	ipRateLimit := middleware.RateLimitByIP(h.cfg.RateLimitIPPerMinute)
+	return middleware.RequestID(middleware.Logging(nil)(ipRateLimit(authMiddleware(userRateLimit(mux)))))
 }
 
 func (h *Handler) metrics(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.IsProduction() {
+		providedToken := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if h.cfg.MetricsBearerToken == "" ||
+			!strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") ||
+			subtle.ConstantTimeCompare([]byte(providedToken), []byte(h.cfg.MetricsBearerToken)) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			response.Error(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+	}
 	provider, ok := h.repo.(repository.OutboxStatsProvider)
 	if !ok {
 		response.Error(w, http.StatusServiceUnavailable, "metrics unavailable")

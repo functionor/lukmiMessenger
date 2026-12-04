@@ -74,6 +74,10 @@ func (r *RedisCache) Ping(ctx context.Context) error {
 	return r.client.Ping(ctx).Err()
 }
 
+func (r *RedisCache) Close() error {
+	return r.client.Close()
+}
+
 func (r *RedisCache) SetPresence(ctx context.Context, userID string, status string, ttl time.Duration) error {
 	key := fmt.Sprintf("user:%s:presence", userID)
 	return r.client.Set(ctx, key, status, ttl).Err()

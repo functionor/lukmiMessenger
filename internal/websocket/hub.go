@@ -329,9 +329,8 @@ func (h *Hub) broadcastLocal(userIDs []string, event Event) {
 	}
 
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-
 	seen := make(map[*client]bool)
+	slowClients := make(map[*client]string)
 	for _, userID := range userIDs {
 		if clients, ok := h.users[userID]; ok {
 			for c := range clients {
@@ -339,14 +338,20 @@ func (h *Hub) broadcastLocal(userIDs []string, event Event) {
 					select {
 					case c.send <- payload:
 					default:
-						if h.logger != nil {
-							h.logger.Warn("ws client buffer full, dropping message", "user_id", userID)
-						}
+						slowClients[c] = userID
 					}
 					seen[c] = true
 				}
 			}
 		}
+	}
+	h.mu.RUnlock()
+
+	for c, userID := range slowClients {
+		if h.logger != nil {
+			h.logger.Warn("disconnecting slow websocket client; reconnect and sync required", "user_id", userID)
+		}
+		h.remove(c)
 	}
 }
 

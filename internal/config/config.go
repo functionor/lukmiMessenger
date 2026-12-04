@@ -34,8 +34,11 @@ type Config struct {
 	GatewayIssuer            string
 	GatewaySecret            string
 	GatewayPublicKey         string
+	MetricsBearerToken       string
 	AllowedOrigins           []string
 	AllowDegradedRedis       bool
+	RateLimitIPPerMinute     int
+	RateLimitUserPerMinute   int
 	ReadTimeout              time.Duration
 	WriteTimeout             time.Duration
 	IdleTimeout              time.Duration
@@ -170,6 +173,14 @@ func Load() (*Config, error) {
 	if err != nil || consumerRetryBaseMS <= 0 || consumerRetryBaseMS > 60000 {
 		return nil, errors.New("invalid KAFKA_CONSUMER_RETRY_BASE_MS: must be positive integer")
 	}
+	rateLimitIP, err := getIntEnv("RATE_LIMIT_IP_PER_MINUTE", 600)
+	if err != nil || rateLimitIP <= 0 || rateLimitIP > 100000 {
+		return nil, errors.New("invalid RATE_LIMIT_IP_PER_MINUTE: must be between 1 and 100000")
+	}
+	rateLimitUser, err := getIntEnv("RATE_LIMIT_USER_PER_MINUTE", 1200)
+	if err != nil || rateLimitUser <= 0 || rateLimitUser > 100000 {
+		return nil, errors.New("invalid RATE_LIMIT_USER_PER_MINUTE: must be between 1 and 100000")
+	}
 	retryBudget := time.Duration(outboxMaxAttempts)*10*time.Second +
 		time.Duration((1<<outboxMaxAttempts)-2)*time.Duration(outboxRetryBaseMS)*time.Millisecond +
 		time.Duration(outboxMaxAttempts-1)*100*time.Millisecond
@@ -202,8 +213,11 @@ func Load() (*Config, error) {
 		GatewayIssuer:            gatewayIssuer,
 		GatewaySecret:            gatewaySecret,
 		GatewayPublicKey:         gatewayPublicKey,
+		MetricsBearerToken:       os.Getenv("METRICS_BEARER_TOKEN"),
 		AllowedOrigins:           origins,
 		AllowDegradedRedis:       allowDegradedRedis,
+		RateLimitIPPerMinute:     rateLimitIP,
+		RateLimitUserPerMinute:   rateLimitUser,
 		ReadTimeout:              time.Duration(readTimeoutSec) * time.Second,
 		WriteTimeout:             time.Duration(writeTimeoutSec) * time.Second,
 		IdleTimeout:              time.Duration(idleTimeoutSec) * time.Second,
@@ -268,6 +282,9 @@ func Load() (*Config, error) {
 		}
 		if cfg.GatewaySecret != "" {
 			return nil, errors.New("production configuration error: GATEWAY_SECRET is development-only; use GATEWAY_PUBLIC_KEY")
+		}
+		if len(cfg.MetricsBearerToken) < 32 {
+			return nil, errors.New("production configuration error: METRICS_BEARER_TOKEN must be explicitly configured with at least 32 characters")
 		}
 
 		if strings.TrimSpace(cfg.GatewayPublicKey) == "" {

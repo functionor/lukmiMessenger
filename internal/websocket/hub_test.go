@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	gorillaWS "github.com/gorilla/websocket"
 	"github.com/lukmi/messaging-service/internal/cache"
 	"github.com/lukmi/messaging-service/internal/config"
 )
@@ -96,5 +97,43 @@ func TestHubUnauthenticatedServeHTTP(t *testing.T) {
 	hub.ServeHTTP(rec, req, "")
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401 Unauthorized for empty user_id", rec.Code)
+	}
+}
+
+func TestHubDisconnectsSlowClientForRecovery(t *testing.T) {
+	serverConnections := make(chan *gorillaWS.Conn, 1)
+	upgrader := gorillaWS.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		serverConnections <- conn
+	}))
+	defer server.Close()
+
+	clientConn, _, err := gorillaWS.DefaultDialer.Dial("ws"+server.URL[len("http"):], nil)
+	if err != nil {
+		t.Fatalf("dial test websocket: %v", err)
+	}
+	defer clientConn.Close()
+	serverConn := <-serverConnections
+
+	hub := NewHub(&config.Config{Env: "development"}, nil, nil)
+	defer hub.Close()
+	slowClient := &client{
+		conn:   serverConn,
+		send:   make(chan []byte, 1),
+		userID: "slow-user",
+	}
+	hub.register(slowClient.userID, slowClient)
+
+	hub.Broadcast([]string{"slow-user"}, "message.new", map[string]string{"id": "first"})
+	if hub.Connected("slow-user") != 1 {
+		t.Fatal("expected first event to remain queued for slow client")
+	}
+	hub.Broadcast([]string{"slow-user"}, "message.new", map[string]string{"id": "second"})
+	if hub.Connected("slow-user") != 0 {
+		t.Fatal("expected a full client buffer to disconnect the client for reconnect-and-sync recovery")
 	}
 }
