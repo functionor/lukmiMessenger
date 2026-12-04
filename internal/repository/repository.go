@@ -38,3 +38,16 @@ type Repository interface {
 	MarkEventProcessed(ctx context.Context, eventID string, eventType string) error
 	Ping(ctx context.Context) error
 }
+
+type OutboxStats struct {
+	Pending          int64
+	Processing       int64
+	Published        int64
+	Failed           int64
+	Retries          int64
+	OldestPendingAge float64
+}
+
+type OutboxStatsProvider interface {
+	OutboxStats(ctx context.Context) (OutboxStats, error)
+}

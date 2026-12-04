@@ -46,12 +46,37 @@ func (h *Handler) Routes() http.Handler {
 
 	mux.HandleFunc("/healthz", h.healthz)
 	mux.HandleFunc("/readyz", h.readyz)
+	mux.HandleFunc("/metrics", h.metrics)
 	mux.HandleFunc("/api/v1/ws", h.ws)
 	mux.HandleFunc("/api/v1/conversations", h.conversations)
 	mux.HandleFunc("/api/v1/conversations/", h.conversation)
 
 	authMiddleware := middleware.Auth(h.cfg, nil)
-	return middleware.RequestID(authMiddleware(mux))
+	return middleware.Logging(nil)(authMiddleware(mux))
+}
+
+func (h *Handler) metrics(w http.ResponseWriter, r *http.Request) {
+	provider, ok := h.repo.(repository.OutboxStatsProvider)
+	if !ok {
+		response.Error(w, http.StatusServiceUnavailable, "metrics unavailable")
+		return
+	}
+	stats, err := provider.OutboxStats(r.Context())
+	if err != nil {
+		response.Error(w, http.StatusServiceUnavailable, "metrics unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	output := kafka.OutboxMetricsText() + fmt.Sprintf(
+		"# HELP lukmi_outbox_pending Current pending outbox events.\n# TYPE lukmi_outbox_pending gauge\nlukmi_outbox_pending %d\n"+
+			"# HELP lukmi_outbox_processing Current processing outbox events.\n# TYPE lukmi_outbox_processing gauge\nlukmi_outbox_processing %d\n"+
+			"# HELP lukmi_outbox_published Current published outbox events.\n# TYPE lukmi_outbox_published gauge\nlukmi_outbox_published %d\n"+
+			"# HELP lukmi_outbox_failed Current failed outbox events.\n# TYPE lukmi_outbox_failed gauge\nlukmi_outbox_failed %d\n"+
+			"# HELP lukmi_outbox_retry_count_total Total recorded outbox retries.\n# TYPE lukmi_outbox_retry_count_total counter\nlukmi_outbox_retry_count_total %d\n"+
+			"# HELP lukmi_outbox_oldest_pending_age_seconds Age of the oldest pending outbox event.\n# TYPE lukmi_outbox_oldest_pending_age_seconds gauge\nlukmi_outbox_oldest_pending_age_seconds %.3f\n",
+		stats.Pending, stats.Processing, stats.Published, stats.Failed, stats.Retries, stats.OldestPendingAge,
+	)
+	_, _ = w.Write([]byte(output))
 }
 
 func (h *Handler) healthz(w http.ResponseWriter, _ *http.Request) {

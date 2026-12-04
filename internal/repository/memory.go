@@ -379,3 +379,27 @@ func (r *MemoryRepository) MarkEventProcessed(_ context.Context, eventID string,
 	r.processedEvents[eventID] = true
 	return nil
 }
+
+func (r *MemoryRepository) OutboxStats(_ context.Context) (OutboxStats, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var stats OutboxStats
+	now := time.Now()
+	for id, event := range r.outboxEvents {
+		switch r.outboxStatus[id] {
+		case "pending":
+			stats.Pending++
+			age := now.Sub(event.OccurredAt).Seconds()
+			if age > stats.OldestPendingAge {
+				stats.OldestPendingAge = age
+			}
+		case "processing":
+			stats.Processing++
+		case "published":
+			stats.Published++
+		case "failed":
+			stats.Failed++
+		}
+	}
+	return stats, nil
+}

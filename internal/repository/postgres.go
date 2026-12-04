@@ -610,6 +610,25 @@ func (p *PostgresRepository) MarkEventProcessed(ctx context.Context, eventID str
 	return err
 }
 
+func (p *PostgresRepository) OutboxStats(ctx context.Context) (OutboxStats, error) {
+	const query = `
+		SELECT
+			COUNT(*) FILTER (WHERE status = 'pending'),
+			COUNT(*) FILTER (WHERE status = 'processing'),
+			COUNT(*) FILTER (WHERE status = 'published'),
+			COUNT(*) FILTER (WHERE status = 'failed'),
+			COALESCE(SUM(retry_count), 0),
+			COALESCE(EXTRACT(EPOCH FROM (NOW() - MIN(created_at) FILTER (WHERE status = 'pending'))), 0)
+		FROM outbox_events
+	`
+	var stats OutboxStats
+	err := p.db.QueryRowContext(ctx, query).Scan(
+		&stats.Pending, &stats.Processing, &stats.Published, &stats.Failed,
+		&stats.Retries, &stats.OldestPendingAge,
+	)
+	return stats, err
+}
+
 func scanMessage(row *sql.Row) (*model.Message, error) {
 	var m model.Message
 	var msgType string

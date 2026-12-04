@@ -1,8 +1,12 @@
 package config
 
 import (
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -11,28 +15,41 @@ import (
 )
 
 type Config struct {
-	Env                string
-	Port               string
-	DatabaseURL        string
-	RedisURL           string
-	RedpandaBrokers    []string
-	KafkaTopic         string
-	KafkaGroupID       string
-	JWTSecret          string
-	JWTIssuer          string
-	JWTAudience        string
-	GatewayIssuer      string
-	GatewaySecret      string
-	GatewayPublicKey   string
-	AllowedOrigins     []string
-	AllowDegradedRedis bool
-	ReadTimeout        time.Duration
-	WriteTimeout       time.Duration
-	IdleTimeout        time.Duration
-	ShutdownTimeout    time.Duration
-	DBMaxOpenConns     int
-	DBMaxIdleConns     int
-	DBConnMaxLifetime  time.Duration
+	Env                      string
+	Port                     string
+	DatabaseURL              string
+	RedisURL                 string
+	KafkaTLSEnabled          bool
+	KafkaSASLUsername        string
+	KafkaSASLPassword        string
+	KafkaSASLMechanism       string
+	KafkaTLSCACert           string
+	RedisTLSCACert           string
+	RedpandaBrokers          []string
+	KafkaTopic               string
+	KafkaGroupID             string
+	JWTSecret                string
+	JWTIssuer                string
+	JWTAudience              string
+	GatewayIssuer            string
+	GatewaySecret            string
+	GatewayPublicKey         string
+	AllowedOrigins           []string
+	AllowDegradedRedis       bool
+	ReadTimeout              time.Duration
+	WriteTimeout             time.Duration
+	IdleTimeout              time.Duration
+	ShutdownTimeout          time.Duration
+	DBMaxOpenConns           int
+	DBMaxIdleConns           int
+	DBConnMaxLifetime        time.Duration
+	OutboxPollInterval       time.Duration
+	OutboxLeaseDuration      time.Duration
+	OutboxBatchSize          int
+	OutboxMaxAttempts        int
+	OutboxRetryBase          time.Duration
+	ConsumerRetryMaxAttempts int
+	ConsumerRetryBase        time.Duration
 }
 
 func (c *Config) IsProduction() bool {
@@ -69,7 +86,16 @@ func Load() (*Config, error) {
 	gatewayIssuer := getEnv("GATEWAY_ISSUER", "lukmi-gateway")
 	gatewaySecret := os.Getenv("GATEWAY_SECRET")
 	gatewayPublicKey := os.Getenv("GATEWAY_PUBLIC_KEY")
+	kafkaTLSEnabled, err := getBoolEnv("KAFKA_TLS_ENABLED", false)
+	if err != nil {
+		return nil, fmt.Errorf("invalid KAFKA_TLS_ENABLED: must be true or false")
+	}
 	originsStr := os.Getenv("ALLOWED_ORIGINS")
+	if gatewayPublicKey != "" {
+		if err := validateGatewayPublicKey(gatewayPublicKey); err != nil {
+			return nil, fmt.Errorf("invalid GATEWAY_PUBLIC_KEY: %w", err)
+		}
+	}
 	allowDegradedRedis, err := getBoolEnv("ALLOW_DEGRADED_REDIS", false)
 	if err != nil {
 		return nil, fmt.Errorf("invalid ALLOW_DEGRADED_REDIS: must be true or false")
@@ -116,6 +142,40 @@ func Load() (*Config, error) {
 	if err != nil || dbConnLifetimeMin <= 0 {
 		return nil, fmt.Errorf("invalid DB_CONN_MAX_LIFETIME_MINUTES: must be positive integer")
 	}
+	outboxPollMS, err := getIntEnv("OUTBOX_POLL_INTERVAL_MS", 500)
+	if err != nil || outboxPollMS <= 0 || outboxPollMS > 60000 {
+		return nil, errors.New("invalid OUTBOX_POLL_INTERVAL_MS: must be positive integer")
+	}
+	outboxLeaseSeconds, err := getIntEnv("OUTBOX_LEASE_SECONDS", 120)
+	if err != nil || outboxLeaseSeconds <= 0 || outboxLeaseSeconds > 86400 {
+		return nil, errors.New("invalid OUTBOX_LEASE_SECONDS: must be positive integer")
+	}
+	outboxBatchSize, err := getIntEnv("OUTBOX_BATCH_SIZE", 1)
+	if err != nil || outboxBatchSize <= 0 || outboxBatchSize > 100 {
+		return nil, errors.New("invalid OUTBOX_BATCH_SIZE: must be positive integer")
+	}
+	outboxMaxAttempts, err := getIntEnv("OUTBOX_MAX_ATTEMPTS", 5)
+	if err != nil || outboxMaxAttempts <= 0 || outboxMaxAttempts > 10 {
+		return nil, errors.New("invalid OUTBOX_MAX_ATTEMPTS: must be between 1 and 10")
+	}
+	outboxRetryBaseMS, err := getIntEnv("OUTBOX_RETRY_BASE_MS", 100)
+	if err != nil || outboxRetryBaseMS <= 0 || outboxRetryBaseMS > 60000 {
+		return nil, errors.New("invalid OUTBOX_RETRY_BASE_MS: must be positive integer")
+	}
+	consumerRetryAttempts, err := getIntEnv("KAFKA_CONSUMER_RETRY_ATTEMPTS", 5)
+	if err != nil || consumerRetryAttempts <= 0 || consumerRetryAttempts > 10 {
+		return nil, errors.New("invalid KAFKA_CONSUMER_RETRY_ATTEMPTS: must be between 1 and 10")
+	}
+	consumerRetryBaseMS, err := getIntEnv("KAFKA_CONSUMER_RETRY_BASE_MS", 250)
+	if err != nil || consumerRetryBaseMS <= 0 || consumerRetryBaseMS > 60000 {
+		return nil, errors.New("invalid KAFKA_CONSUMER_RETRY_BASE_MS: must be positive integer")
+	}
+	retryBudget := time.Duration(outboxMaxAttempts)*10*time.Second +
+		time.Duration((1<<outboxMaxAttempts)-2)*time.Duration(outboxRetryBaseMS)*time.Millisecond +
+		time.Duration(outboxMaxAttempts-1)*100*time.Millisecond
+	if time.Duration(outboxLeaseSeconds)*time.Second <= retryBudget*time.Duration(outboxBatchSize) {
+		return nil, errors.New("OUTBOX_LEASE_SECONDS must exceed the maximum publish retry budget for the configured batch size")
+	}
 
 	portNum, err := strconv.Atoi(portStr)
 	if err != nil || portNum < 1 || portNum > 65535 {
@@ -123,28 +183,65 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		Env:                env,
-		Port:               portStr,
-		DatabaseURL:        dbURL,
-		RedisURL:           redisURL,
-		RedpandaBrokers:    brokers,
-		KafkaTopic:         kafkaTopic,
-		KafkaGroupID:       kafkaGroupID,
-		JWTSecret:          jwtSecret,
-		JWTIssuer:          jwtIssuer,
-		JWTAudience:        jwtAudience,
-		GatewayIssuer:      gatewayIssuer,
-		GatewaySecret:      gatewaySecret,
-		GatewayPublicKey:   gatewayPublicKey,
-		AllowedOrigins:     origins,
-		AllowDegradedRedis: allowDegradedRedis,
-		ReadTimeout:        time.Duration(readTimeoutSec) * time.Second,
-		WriteTimeout:       time.Duration(writeTimeoutSec) * time.Second,
-		IdleTimeout:        time.Duration(idleTimeoutSec) * time.Second,
-		ShutdownTimeout:    time.Duration(shutdownTimeoutSec) * time.Second,
-		DBMaxOpenConns:     dbMaxOpenConns,
-		DBMaxIdleConns:     dbMaxIdleConns,
-		DBConnMaxLifetime:  time.Duration(dbConnLifetimeMin) * time.Minute,
+		Env:                      env,
+		Port:                     portStr,
+		DatabaseURL:              dbURL,
+		RedisURL:                 redisURL,
+		KafkaTLSEnabled:          kafkaTLSEnabled,
+		KafkaSASLUsername:        os.Getenv("KAFKA_SASL_USERNAME"),
+		KafkaSASLPassword:        os.Getenv("KAFKA_SASL_PASSWORD"),
+		KafkaSASLMechanism:       getEnv("KAFKA_SASL_MECHANISM", ""),
+		KafkaTLSCACert:           os.Getenv("KAFKA_TLS_CA_CERT"),
+		RedisTLSCACert:           os.Getenv("REDIS_TLS_CA_CERT"),
+		RedpandaBrokers:          brokers,
+		KafkaTopic:               kafkaTopic,
+		KafkaGroupID:             kafkaGroupID,
+		JWTSecret:                jwtSecret,
+		JWTIssuer:                jwtIssuer,
+		JWTAudience:              jwtAudience,
+		GatewayIssuer:            gatewayIssuer,
+		GatewaySecret:            gatewaySecret,
+		GatewayPublicKey:         gatewayPublicKey,
+		AllowedOrigins:           origins,
+		AllowDegradedRedis:       allowDegradedRedis,
+		ReadTimeout:              time.Duration(readTimeoutSec) * time.Second,
+		WriteTimeout:             time.Duration(writeTimeoutSec) * time.Second,
+		IdleTimeout:              time.Duration(idleTimeoutSec) * time.Second,
+		ShutdownTimeout:          time.Duration(shutdownTimeoutSec) * time.Second,
+		DBMaxOpenConns:           dbMaxOpenConns,
+		DBMaxIdleConns:           dbMaxIdleConns,
+		DBConnMaxLifetime:        time.Duration(dbConnLifetimeMin) * time.Minute,
+		OutboxPollInterval:       time.Duration(outboxPollMS) * time.Millisecond,
+		OutboxLeaseDuration:      time.Duration(outboxLeaseSeconds) * time.Second,
+		OutboxBatchSize:          outboxBatchSize,
+		OutboxMaxAttempts:        outboxMaxAttempts,
+		OutboxRetryBase:          time.Duration(outboxRetryBaseMS) * time.Millisecond,
+		ConsumerRetryMaxAttempts: consumerRetryAttempts,
+		ConsumerRetryBase:        time.Duration(consumerRetryBaseMS) * time.Millisecond,
+	}
+	if cfg.KafkaSASLMechanism != "" && cfg.KafkaSASLMechanism != "plain" {
+		return nil, errors.New("invalid KAFKA_SASL_MECHANISM: only plain is supported")
+	}
+	saslCredentialsConfigured := cfg.KafkaSASLUsername != "" || cfg.KafkaSASLPassword != ""
+	if cfg.KafkaSASLMechanism != "" && (cfg.KafkaSASLUsername == "" || cfg.KafkaSASLPassword == "") ||
+		cfg.KafkaSASLMechanism == "" && saslCredentialsConfigured {
+		return nil, errors.New("Kafka SASL mechanism, username, and password must be configured together")
+	}
+	if cfg.KafkaSASLMechanism != "" && !cfg.KafkaTLSEnabled {
+		return nil, errors.New("KAFKA_SASL_MECHANISM requires KAFKA_TLS_ENABLED=true")
+	}
+	if cfg.KafkaSASLMechanism != "" && cfg.KafkaSASLMechanism != "plain" {
+		return nil, errors.New("KAFKA_SASL_MECHANISM must be plain when configured")
+	}
+	if (cfg.KafkaSASLUsername != "" || cfg.KafkaSASLPassword != "") &&
+		(cfg.KafkaSASLMechanism == "" || cfg.KafkaSASLUsername == "" || cfg.KafkaSASLPassword == "") {
+		return nil, errors.New("Kafka SASL mechanism, username, and password must be configured together")
+	}
+	if cfg.KafkaTLSCACert != "" && !cfg.KafkaTLSEnabled {
+		return nil, errors.New("KAFKA_TLS_CA_CERT requires KAFKA_TLS_ENABLED=true")
+	}
+	if cfg.RedisTLSCACert != "" && !strings.HasPrefix(strings.ToLower(cfg.RedisURL), "rediss://") {
+		return nil, errors.New("REDIS_TLS_CA_CERT requires a rediss:// REDIS_URL")
 	}
 
 	// Default fallback values for development/testing mode ONLY
@@ -169,19 +266,46 @@ func Load() (*Config, error) {
 		if cfg.JWTSecret == "" || len(cfg.JWTSecret) < 32 || strings.Contains(cfg.JWTSecret, "change-in-production") {
 			return nil, errors.New("production configuration error: JWT_SECRET must be explicitly configured with at least 32 characters in production")
 		}
+		if cfg.GatewaySecret != "" {
+			return nil, errors.New("production configuration error: GATEWAY_SECRET is development-only; use GATEWAY_PUBLIC_KEY")
+		}
 
 		if strings.TrimSpace(cfg.GatewayPublicKey) == "" {
 			return nil, errors.New("production configuration error: GATEWAY_PUBLIC_KEY must be explicitly configured in production")
 		}
+		if err := validateGatewayPublicKey(cfg.GatewayPublicKey); err != nil {
+			return nil, fmt.Errorf("production configuration error: invalid GATEWAY_PUBLIC_KEY: %w", err)
+		}
 
-		if cfg.DatabaseURL == "" || strings.Contains(cfg.DatabaseURL, "localhost:5432") {
+		if cfg.DatabaseURL == "" {
 			return nil, errors.New("production configuration error: APP_DATABASE_URL must be set to a valid production database endpoint")
 		}
-		if cfg.RedisURL == "" || strings.Contains(cfg.RedisURL, "localhost") {
+		if err := validateServiceURL(cfg.DatabaseURL, []string{"postgres", "postgresql"}, "APP_DATABASE_URL"); err != nil {
+			return nil, fmt.Errorf("production configuration error: %w", err)
+		}
+		if cfg.RedisURL == "" {
 			return nil, errors.New("production configuration error: REDIS_URL must be set to a production endpoint")
 		}
-		if len(cfg.RedpandaBrokers) == 0 || (len(cfg.RedpandaBrokers) == 1 && strings.Contains(cfg.RedpandaBrokers[0], "localhost")) {
+		if !cfg.KafkaTLSEnabled {
+			return nil, errors.New("production configuration error: KAFKA_TLS_ENABLED must be true")
+		}
+		if len(cfg.RedpandaBrokers) == 0 {
 			return nil, errors.New("production configuration error: REDPANDA_BROKERS must be set to a production broker")
+		}
+		for _, broker := range cfg.RedpandaBrokers {
+			if err := validateEndpoint(broker); err != nil {
+				return nil, fmt.Errorf("production configuration error: invalid REDPANDA_BROKERS entry: %w", err)
+			}
+		}
+		if strings.HasPrefix(strings.ToLower(cfg.RedisURL), "redis://") {
+			return nil, errors.New("production configuration error: REDIS_URL must use rediss://")
+		}
+		if err := validateServiceURL(cfg.RedisURL, []string{"rediss"}, "REDIS_URL"); err != nil {
+			return nil, fmt.Errorf("production configuration error: %w", err)
+		}
+		dbURL, err := url.Parse(cfg.DatabaseURL)
+		if err != nil || len(dbURL.Query()["sslmode"]) != 1 || dbURL.Query().Get("sslmode") != "verify-full" {
+			return nil, errors.New("production configuration error: APP_DATABASE_URL must use sslmode=verify-full")
 		}
 
 		if len(cfg.AllowedOrigins) == 0 {
@@ -195,6 +319,10 @@ func Load() (*Config, error) {
 			if err := validateOrigin(origin); err != nil {
 				return nil, fmt.Errorf("production configuration error: invalid ALLOWED_ORIGINS entry %q: %w", origin, err)
 			}
+			parsedOrigin, _ := url.Parse(origin)
+			if isLoopbackHost(parsedOrigin.Hostname()) {
+				return nil, fmt.Errorf("production configuration error: ALLOWED_ORIGINS entry %q cannot use a loopback host", origin)
+			}
 		}
 	}
 
@@ -207,6 +335,8 @@ func (c *Config) Redact() map[string]any {
 		"port":                 c.Port,
 		"database_url":         redactURL(c.DatabaseURL),
 		"redis_url":            redactURL(c.RedisURL),
+		"kafka_tls_enabled":    c.KafkaTLSEnabled,
+		"kafka_sasl_mechanism": c.KafkaSASLMechanism,
 		"brokers":              c.RedpandaBrokers,
 		"kafka_topic":          c.KafkaTopic,
 		"kafka_group_id":       c.KafkaGroupID,
@@ -258,6 +388,7 @@ func validateOrigin(raw string) error {
 	if err != nil || u.Scheme == "" || u.Hostname() == "" {
 		return errors.New("origin must include a scheme and hostname")
 	}
+
 	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
 		return errors.New("origin scheme must be http or https")
 	}
@@ -267,6 +398,7 @@ func validateOrigin(raw string) error {
 	if u.Port() == "" {
 		return nil
 	}
+
 	port, err := strconv.Atoi(u.Port())
 	if err != nil || port < 1 || port > 65535 {
 		return errors.New("origin port must be between 1 and 65535")
@@ -279,6 +411,7 @@ func getIntEnv(key string, fallback int) (int, error) {
 	if value == "" {
 		return fallback, nil
 	}
+
 	i, err := strconv.Atoi(value)
 	if err != nil {
 		return 0, err
@@ -299,4 +432,94 @@ func parseCommaList(raw string) []string {
 		}
 	}
 	return res
+}
+
+func validateEndpoint(raw string) error {
+	value := strings.TrimSpace(raw)
+	if value == "" || strings.Contains(value, "://") {
+		return errors.New("endpoint must be host:port")
+	}
+	host, port, err := net.SplitHostPort(value)
+	if err != nil {
+		return errors.New("endpoint must be host:port")
+	}
+	if host == "" || port == "" {
+		return errors.New("endpoint host is required")
+	}
+	if isLoopbackHost(host) {
+		return errors.New("loopback endpoints are not allowed")
+	}
+	if net.ParseIP(host) == nil && !validDNSName(host) {
+		return errors.New("endpoint hostname is invalid")
+	}
+	portNum, err := strconv.Atoi(port)
+	if err != nil || portNum < 1 || portNum > 65535 {
+		return errors.New("endpoint port is invalid")
+	}
+	return nil
+}
+
+func validateGatewayPublicKey(raw string) error {
+	block, _ := pem.Decode([]byte(raw))
+	if block == nil {
+		return errors.New("PEM data is required")
+	}
+
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return errors.New("unsupported public key format")
+	}
+	rsaKey, ok := key.(*rsa.PublicKey)
+	if !ok || rsaKey.N.BitLen() < 2048 {
+		return errors.New("an RSA public key of at least 2048 bits is required")
+	}
+	return nil
+}
+
+func validateServiceURL(raw string, schemes []string, name string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.Fragment != "" {
+		return fmt.Errorf("%s must be a valid service URL", name)
+	}
+	allowed := false
+	for _, scheme := range schemes {
+		if strings.EqualFold(u.Scheme, scheme) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed || isLoopbackHost(u.Hostname()) || (net.ParseIP(u.Hostname()) == nil && !validDNSName(u.Hostname())) {
+		return fmt.Errorf("%s must use a supported non-loopback endpoint", name)
+	}
+	if u.Port() != "" {
+		port, err := strconv.Atoi(u.Port())
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("%s has an invalid endpoint port", name)
+		}
+	}
+	return nil
+}
+
+func isLoopbackHost(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	return host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".localdomain") || net.ParseIP(host).IsLoopback()
+}
+
+func validDNSName(host string) bool {
+	host = strings.TrimSuffix(host, ".")
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }

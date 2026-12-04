@@ -52,7 +52,7 @@ func main() {
 
 	// 2. Initialize Cache (Redis)
 	var c cache.Cache
-	redisCache, err := cache.NewRedisCache(cfg.RedisURL, logger)
+	redisCache, err := cache.NewRedisCache(cfg.RedisURL, logger, cfg.RedisTLSCACert)
 	if err != nil {
 		if cfg.IsProduction() {
 			if !cfg.AllowDegradedRedis {
@@ -72,7 +72,13 @@ func main() {
 
 	// 3. Initialize Kafka Event Publisher (Redpanda/Kafka mandatory in production)
 	var publisher kafka.EventPublisher
-	producer, err := kafka.NewProducer(cfg.RedpandaBrokers, cfg.KafkaTopic, logger)
+	producer, err := kafka.NewProducer(cfg.RedpandaBrokers, cfg.KafkaTopic, logger, kafka.TransportConfig{
+		TLS:           cfg.KafkaTLSEnabled,
+		SASLMechanism: cfg.KafkaSASLMechanism,
+		SASLUsername:  cfg.KafkaSASLUsername,
+		SASLPassword:  cfg.KafkaSASLPassword,
+		TLSCACert:     cfg.KafkaTLSCACert,
+	})
 	if err != nil {
 		if cfg.IsProduction() {
 			logger.Error("production startup error: kafka/redpanda producer connection failed", "error", err)
@@ -88,7 +94,13 @@ func main() {
 
 	// 4. Initialize Outbox Event Processor for reliable event delivery
 	processorID := "proc-" + cfg.Port
-	outboxProcessor := kafka.NewOutboxProcessor(processorID, repo, publisher, logger, 500*time.Millisecond)
+	outboxProcessor := kafka.NewOutboxProcessorWithSettings(processorID, repo, publisher, logger, kafka.OutboxSettings{
+		PollInterval:  cfg.OutboxPollInterval,
+		LeaseDuration: cfg.OutboxLeaseDuration,
+		BatchSize:     cfg.OutboxBatchSize,
+		MaxAttempts:   cfg.OutboxMaxAttempts,
+		RetryBase:     cfg.OutboxRetryBase,
+	})
 	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
 	outboxProcessor.Start(outboxCtx)
 	defer func() {
@@ -105,7 +117,7 @@ func main() {
 
 	// 7. Construct HTTP Handler & Routes
 	handler := httpapi.New(cfg, repo, svc, hub, c, publisher)
-	handlerWithMiddleware := middleware.RequestID(middleware.Logging(logger)(handler.Routes()))
+	handlerWithMiddleware := middleware.RequestID(handler.Routes())
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,

@@ -68,6 +68,13 @@ The service connects using `APP_DATABASE_URL` with runtime credentials (`lukmi_a
 ### Transactional Outbox Worker
 When messages, read receipts, or soft-deletions are written, an `outbox_events` record is created inside the same PostgreSQL database transaction. An asynchronous background `OutboxProcessor` atomically claims pending events with a lease lock (`FOR UPDATE SKIP LOCKED`) and publishes them to Kafka/Redpanda.
 
+Outbox and Kafka delivery are **at least once**. A process can publish an event
+successfully and fail before recording its acknowledgement, so downstream
+consumers must make side effects idempotent using the stable event ID. The
+consumer's durable deduplication marker prevents replay after a completed
+handler, but it cannot make arbitrary external side effects atomic with that
+marker.
+
 ---
 
 ## 4. Keyset Pagination
@@ -96,6 +103,26 @@ When messages, read receipts, or soft-deletions are written, an `outbox_events` 
 | `GATEWAY_PUBLIC_KEY` | PEM-encoded RSA public key used to verify gateway assertions | Required in production |
 | `GATEWAY_SECRET` | Development/test-only HMAC compatibility key | Never use in production |
 | `ALLOWED_ORIGINS` | Comma-separated allowed WebSocket origins | Required in production |
+| `KAFKA_TLS_ENABLED` | Enables TLS for Kafka/Redpanda transport | Required in production |
+| `KAFKA_SASL_MECHANISM` | Optional Kafka SASL mechanism (`plain`) | Required with SASL credentials |
+| `KAFKA_SASL_USERNAME` / `KAFKA_SASL_PASSWORD` | Kafka SASL credentials | Never log or commit |
+| `KAFKA_TLS_CA_CERT` / `REDIS_TLS_CA_CERT` | Optional PEM CA bundle paths for private service certificates | Optional |
+| `KAFKA_CONSUMER_RETRY_ATTEMPTS` | Maximum attempts for a Kafka event handler | Default: `5` |
+| `KAFKA_CONSUMER_RETRY_BASE_MS` | Exponential retry base delay for Kafka event handlers | Default: `250` |
+| `OUTBOX_POLL_INTERVAL_MS` | Outbox poll period | Default: `500` |
+| `OUTBOX_LEASE_SECONDS` | Claim lease; must exceed the configured retry budget | Default: `120` |
+| `OUTBOX_BATCH_SIZE` | Maximum events claimed per batch | Default: `1` |
+| `OUTBOX_MAX_ATTEMPTS` | Maximum publish attempts per event | Default: `5` (maximum `10`) |
+| `OUTBOX_RETRY_BASE_MS` | Exponential retry base delay | Default: `100` |
+
+Production PostgreSQL URLs must use `sslmode=verify-full`; Redis URLs must use
+`rediss://`. The `/metrics` endpoint exposes low-cardinality outbox worker
+counters and database gauges in Prometheus text format and does not include
+payloads or user data. Restrict `/metrics` at the network or gateway layer to
+trusted monitoring clients.
+Production Kafka requires TLS; SASL/PLAIN credentials are supported only over
+TLS. Production gateway authentication requires `GATEWAY_PUBLIC_KEY`; the
+development-only `GATEWAY_SECRET` compatibility key is rejected in production.
 
 ---
 

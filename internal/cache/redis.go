@@ -2,8 +2,11 @@ package cache
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 
@@ -26,10 +29,34 @@ type RedisCache struct {
 	logger *slog.Logger
 }
 
-func NewRedisCache(redisURL string, logger *slog.Logger) (*RedisCache, error) {
+func NewRedisCache(redisURL string, logger *slog.Logger, caCertPath ...string) (*RedisCache, error) {
 	opts, err := redis.ParseURL(redisURL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid redis url: %w", err)
+	}
+	if len(caCertPath) > 0 && caCertPath[0] != "" {
+		pemBytes, err := os.ReadFile(caCertPath[0])
+		if err != nil {
+			return nil, fmt.Errorf("failed to read Redis CA certificate: %w", err)
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(pemBytes) {
+			return nil, fmt.Errorf("Redis CA certificate contains no valid certificates")
+		}
+		tlsConfig := opts.TLSConfig
+		if tlsConfig == nil {
+			tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		} else {
+			tlsConfig = tlsConfig.Clone()
+		}
+		tlsConfig.RootCAs = roots
+		opts.TLSConfig = tlsConfig
+	}
+	if opts.TLSConfig != nil {
+		opts.TLSConfig = opts.TLSConfig.Clone()
+		if opts.TLSConfig.MinVersion == 0 {
+			opts.TLSConfig.MinVersion = tls.VersionTLS12
+		}
 	}
 
 	client := redis.NewClient(opts)

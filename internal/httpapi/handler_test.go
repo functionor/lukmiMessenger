@@ -69,6 +69,35 @@ func TestHealthAndReadyEndpoints(t *testing.T) {
 	}
 }
 
+func TestMetricsEndpointExposesOutboxStatsWithoutAuthentication(t *testing.T) {
+	cfg := testCfg()
+	repo := repository.NewMemoryRepository()
+	memCache := cache.NewMemoryCache()
+	publisher := kafka.NewMemoryPublisher(nil)
+	hub := websocket.NewHub(cfg, memCache, nil)
+	svc := service.New(repo, publisher, hub)
+	server := httptest.NewServer(New(cfg, repo, svc, hub, memCache, publisher).Routes())
+	defer server.Close()
+
+	resp, err := http.Get(server.URL + "/metrics")
+	if err != nil {
+		t.Fatalf("metrics request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("metrics status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+	var body bytes.Buffer
+	if _, err := body.ReadFrom(resp.Body); err != nil {
+		t.Fatalf("read metrics response: %v", err)
+	}
+	for _, metric := range []string{"lukmi_outbox_pending", "lukmi_outbox_processing", "lukmi_outbox_oldest_pending_age_seconds", "lukmi_outbox_worker_active"} {
+		if !bytes.Contains(body.Bytes(), []byte(metric)) {
+			t.Errorf("metrics response missing %q", metric)
+		}
+	}
+}
+
 func TestCreateAndGetConversationFlow(t *testing.T) {
 	cfg := testCfg()
 	repo := repository.NewMemoryRepository()

@@ -1,10 +1,13 @@
 package middleware
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -116,6 +119,47 @@ func TestAuthMiddlewareForgedHeaderRejected(t *testing.T) {
 	authHandler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401 Unauthorized for forged header", rec.Code)
+	}
+}
+
+func TestMiddlewareOrderPropagatesRequestAndUserIDsToLogs(t *testing.T) {
+	cfg := testConfig()
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub": "logged-user", "iss": cfg.JWTIssuer, "aud": cfg.JWTAudience,
+		"exp": time.Now().Add(time.Minute).Unix(),
+	})
+	signed, err := token.SignedString([]byte(cfg.JWTSecret))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var logOutput bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logOutput, nil))
+	handler := RequestID(Logging(logger)(Auth(cfg, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := GetUserID(r.Context()); got != "logged-user" {
+			t.Errorf("handler user ID = %q, want logged-user", got)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/conversations", nil)
+	req.Header.Set("X-Request-ID", "request-audit-123")
+	req.Header.Set("Authorization", "Bearer "+signed)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+	if got := rec.Header().Get("X-Request-ID"); got != "request-audit-123" {
+		t.Fatalf("response request ID = %q, want consistent request ID", got)
+	}
+
+	var record map[string]any
+	if err := json.Unmarshal(logOutput.Bytes(), &record); err != nil {
+		t.Fatalf("decode request log: %v", err)
+	}
+	if record["request_id"] != "request-audit-123" || record["user_id"] != "logged-user" {
+		t.Fatalf("request log missing propagated identity context: %#v", record)
 	}
 }
 
